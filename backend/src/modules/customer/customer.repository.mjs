@@ -14,6 +14,10 @@ export const customerRepository = {
     return prisma.customer.findMany({
       where,
       include: {
+        bills: {
+          where: { voidedAt: null },
+          select: { id: true, grandTotal: true, paymentStatus: true }
+        },
         _count: { select: { bills: true, orders: true } }
       },
       orderBy: { createdAt: 'desc' }

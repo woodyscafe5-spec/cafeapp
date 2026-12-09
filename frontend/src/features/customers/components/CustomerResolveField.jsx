@@ -20,43 +20,51 @@ export function CustomerResolveField({ selectedCustomer, onSelectCustomer, onCle
   const searchTimeoutRef = useRef(null);
   const wrapperRef = useRef(null);
 
-  // Handle live debounced search as user types
+  // Handle live debounced search as user types (and recent list when focused)
+  const fetchCustomers = async (searchText) => {
+    setIsSearching(true);
+    try {
+      const results = await searchCustomersApi(searchText);
+      setSuggestions((results || []).slice(0, 8));
+      setShowDropdown(true);
+    } catch (err) {
+      console.error('Customer lookup error:', err);
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
   useEffect(() => {
-    if (!query.trim() || selectedCustomer) {
+    if (selectedCustomer) {
       setSuggestions([]);
       setShowDropdown(false);
       return;
     }
 
+    if (!query.trim()) {
+      return;
+    }
+
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
 
-    searchTimeoutRef.current = setTimeout(async () => {
-      setIsSearching(true);
-      try {
-        const results = await searchCustomersApi(query.trim());
-        setSuggestions(results || []);
-        setShowDropdown(true);
-      } catch (err) {
-        console.error('Customer lookup error:', err);
-      } finally {
-        setIsSearching(false);
-      }
-    }, 300);
+    searchTimeoutRef.current = setTimeout(() => {
+      fetchCustomers(query.trim());
+    }, 250);
 
     return () => {
       if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
     };
   }, [query, selectedCustomer]);
 
-  // Hide dropdown on click outside
+  // Hide dropdown on pointer outside (works for both touch and mouse)
   useEffect(() => {
     function handleClickOutside(e) {
       if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
         setShowDropdown(false);
       }
     }
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('pointerdown', handleClickOutside);
+    return () => document.removeEventListener('pointerdown', handleClickOutside);
   }, []);
 
   const handleSelect = (customer) => {
@@ -109,27 +117,43 @@ export function CustomerResolveField({ selectedCustomer, onSelectCustomer, onCle
   if (selectedCustomer) {
     return (
       <div style={{
-        backgroundColor: 'rgba(34, 197, 94, 0.1)',
+        backgroundColor: 'rgba(46, 125, 79, 0.1)',
         border: '1px solid var(--color-success)',
         borderRadius: 'var(--radius-md)',
-        padding: '8px 12px',
+        padding: 'var(--space-2) var(--space-3)',
+        minHeight: '48px',
         display: 'flex',
         alignItems: 'center',
-        justifyContent: 'space-between'
+        justifyContent: 'space-between',
+        gap: 'var(--space-2)'
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)' }}>
-          <User size={16} color="var(--color-success)" />
-          <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 'var(--text-sm)', minWidth: 0 }}>
+          <User size={18} color="var(--color-success)" style={{ flexShrink: 0 }} />
+          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
             <strong style={{ color: 'var(--color-text-primary)' }}>{selectedCustomer.name}</strong>
-            <span style={{ color: 'var(--color-text-secondary)', marginLeft: '6px' }}>({selectedCustomer.phone})</span>
+            <div style={{ color: 'var(--color-text-secondary)', fontSize: 'var(--text-xs)' }}>
+              {selectedCustomer.phone}
+            </div>
           </div>
         </div>
         <button
+          type="button"
           onClick={onClearCustomer}
-          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-danger)' }}
-          title="Detach Customer"
+          style={{
+            minWidth: '44px',
+            minHeight: '44px',
+            background: 'none',
+            border: 'none',
+            cursor: 'pointer',
+            color: 'var(--color-danger)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: 'var(--radius-sm)'
+          }}
+          aria-label="Detach Customer"
         >
-          <X size={16} />
+          <X size={18} />
         </button>
       </div>
     );
@@ -139,22 +163,38 @@ export function CustomerResolveField({ selectedCustomer, onSelectCustomer, onCle
     <div ref={wrapperRef} style={{ position: 'relative' }}>
       {!isCreating ? (
         <div>
-          <div style={{ position: 'relative' }}>
-            <Input
-              label="Customer Search & Attach (Name or Mobile #)"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onFocus={() => query.trim() && setShowDropdown(true)}
-              placeholder="Type name or 10-digit mobile number..."
-            />
-            {isSearching && (
-              <span style={{ position: 'absolute', right: '12px', top: '34px', fontSize: '10px', color: 'var(--color-text-secondary)' }}>
-                Searching...
-              </span>
-            )}
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 'var(--space-2)' }}>
+            <div style={{ position: 'relative', flex: 1 }}>
+              <Input
+                label="Customer Search & Attach (Name or Mobile #)"
+                value={query}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setQuery(val);
+                  if (!val.trim()) {
+                    fetchCustomers('');
+                  }
+                }}
+                onFocus={() => fetchCustomers(query.trim())}
+                placeholder="Tap to browse or type name / mobile..."
+              />
+              {isSearching && (
+                <span style={{ position: 'absolute', right: '12px', top: '34px', fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                  Searching...
+                </span>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => handleImplicitCreate(query)}
+              style={{ minHeight: '44px', padding: '0 var(--space-3)', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '4px' }}
+            >
+              <Plus size={16} /> New
+            </Button>
           </div>
 
-          {/* Search Results Dropdown (Step 7: onMouseDown prevents blur race condition) */}
+          {/* Search Results Dropdown */}
           {showDropdown && (
             <div style={{
               position: 'absolute',
@@ -164,97 +204,116 @@ export function CustomerResolveField({ selectedCustomer, onSelectCustomer, onCle
               backgroundColor: 'var(--color-surface)',
               border: '1px solid var(--color-border)',
               borderRadius: 'var(--radius-md)',
-              boxShadow: 'var(--shadow-md)',
-              maxHeight: '220px',
+              boxShadow: 'var(--shadow-card)',
+              maxHeight: '260px',
               overflowY: 'auto',
               zIndex: 100,
               marginTop: '4px'
             }}>
               {suggestions.length > 0 ? (
                 <>
+                  {!query.trim() && (
+                    <div style={{ padding: '6px 12px', fontSize: '11px', fontWeight: 700, color: 'var(--color-text-secondary)', backgroundColor: 'var(--color-bg)', borderBottom: '1px solid var(--color-border)' }}>
+                      Recent Customers
+                    </div>
+                  )}
                   {suggestions.map((c) => (
-                    <div
+                    <button
                       key={c.id}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        handleSelect(c);
-                      }}
+                      type="button"
+                      onClick={() => handleSelect(c)}
                       style={{
-                        padding: '8px 12px',
-                        fontSize: 'var(--text-xs)',
+                        width: '100%',
+                        minHeight: '48px',
+                        padding: '10px 12px',
+                        fontSize: 'var(--text-sm)',
                         cursor: 'pointer',
+                        border: 'none',
                         borderBottom: '1px solid var(--color-border)',
+                        backgroundColor: 'var(--color-surface)',
                         display: 'flex',
                         justifyContent: 'space-between',
-                        alignItems: 'center'
+                        alignItems: 'center',
+                        textAlign: 'left'
                       }}
-                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--color-bg)'}
-                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                     >
                       <div>
-                        <strong style={{ color: 'var(--color-brand)' }}>{c.name}</strong>
-                        <span style={{ color: 'var(--color-text-secondary)', marginLeft: '6px' }}>{c.phone}</span>
+                        <div style={{ fontWeight: 700, color: 'var(--color-brand)' }}>{c.name}</div>
+                        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
+                          {c.phone}
+                          {typeof c.visitCount === 'number' && ` • ${c.visitCount} visit${c.visitCount === 1 ? '' : 's'}`}
+                          {typeof c.totalSpendPaise === 'number' && c.totalSpendPaise > 0 && ` • ₹${(c.totalSpendPaise / 100).toFixed(0)}`}
+                        </div>
                       </div>
-                      <Check size={14} color="var(--color-success)" />
-                    </div>
+                      <Check size={16} color="var(--color-success)" style={{ flexShrink: 0 }} />
+                    </button>
                   ))}
 
-                  <div
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      handleImplicitCreate(query);
-                    }}
+                  <button
+                    type="button"
+                    onClick={() => handleImplicitCreate(query)}
                     style={{
-                      padding: '8px 12px',
+                      width: '100%',
+                      minHeight: '48px',
+                      padding: '10px 12px',
                       fontSize: 'var(--text-xs)',
                       cursor: 'pointer',
+                      border: 'none',
                       color: 'var(--color-brand)',
                       fontWeight: 700,
                       backgroundColor: 'rgba(59, 110, 201, 0.08)',
                       display: 'flex',
                       alignItems: 'center',
-                      gap: '6px'
+                      gap: '6px',
+                      textAlign: 'left'
                     }}
                   >
-                    <UserPlus size={14} /> + Create new customer for "{query}"
-                  </div>
+                    <UserPlus size={16} /> {query.trim() ? `+ Create new customer for "${query}"` : '+ Create new customer'}
+                  </button>
                 </>
               ) : (
-                <div
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    handleImplicitCreate(query);
-                  }}
+                <button
+                  type="button"
+                  onClick={() => handleImplicitCreate(query)}
                   style={{
+                    width: '100%',
+                    minHeight: '48px',
                     padding: '10px 12px',
                     fontSize: 'var(--text-xs)',
                     cursor: 'pointer',
+                    border: 'none',
+                    backgroundColor: 'var(--color-surface)',
                     color: 'var(--color-brand)',
                     fontWeight: 700,
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '6px'
+                    gap: '6px',
+                    textAlign: 'left'
                   }}
                 >
-                  <UserPlus size={14} /> No match found. Tap to create & attach "{query}"
-                </div>
+                  <UserPlus size={16} /> {query.trim() ? `No match found. Tap to create & attach "${query}"` : 'No customers yet. Tap to create one'}
+                </button>
               )}
             </div>
           )}
         </div>
       ) : (
         /* Inline Quick Customer Create Form */
-        <form onSubmit={handleCreateNewCustomer} style={{ backgroundColor: 'var(--color-bg)', padding: '10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-brand)' }}>
-          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--color-brand)', marginBottom: '8px', display: 'flex', justifyContent: 'space-between' }}>
+        <form onSubmit={handleCreateNewCustomer} style={{ backgroundColor: 'var(--color-bg)', padding: 'var(--space-3)', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-brand)' }}>
+          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--color-brand)', marginBottom: 'var(--space-2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>Register & Attach New Customer</span>
-            <button type="button" onClick={() => setIsCreating(false)} style={{ background: 'none', border: 'none', cursor: 'pointer' }}>
-              <X size={14} />
+            <button
+              type="button"
+              onClick={() => setIsCreating(false)}
+              style={{ minWidth: '36px', minHeight: '36px', background: 'none', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            >
+              <X size={16} />
             </button>
           </div>
 
-          {createError && <div style={{ color: 'var(--color-danger)', fontSize: '11px', marginBottom: '6px' }}>{createError}</div>}
+          {createError && <div style={{ color: 'var(--color-danger)', fontSize: '12px', marginBottom: '6px' }}>{createError}</div>}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '8px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', marginBottom: 'var(--space-2)' }}>
             <Input
               placeholder="Customer Name"
               value={newName}
@@ -262,6 +321,8 @@ export function CustomerResolveField({ selectedCustomer, onSelectCustomer, onCle
               required
             />
             <Input
+              type="tel"
+              inputMode="tel"
               placeholder="Phone Number"
               value={newPhone}
               onChange={(e) => setNewPhone(e.target.value)}
@@ -269,11 +330,11 @@ export function CustomerResolveField({ selectedCustomer, onSelectCustomer, onCle
             />
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
-            <Button type="button" variant="secondary" onClick={() => setIsCreating(false)} style={{ padding: '4px 8px', fontSize: 'var(--text-xs)' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-2)' }}>
+            <Button type="button" variant="secondary" onClick={() => setIsCreating(false)} style={{ minHeight: '44px', padding: '0 var(--space-3)', fontSize: 'var(--text-xs)' }}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isSubmitting} style={{ padding: '4px 10px', fontSize: 'var(--text-xs)' }}>
+            <Button type="submit" disabled={isSubmitting} style={{ minHeight: '44px', padding: '0 var(--space-3)', fontSize: 'var(--text-xs)' }}>
               {isSubmitting ? 'Saving...' : 'Save & Attach'}
             </Button>
           </div>

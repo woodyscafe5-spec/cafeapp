@@ -4,9 +4,9 @@ import { NotFoundError } from '../../shared/errors/not-found-error.mjs';
 function formatCustomerProfile(customer) {
   if (!customer) return null;
 
-  const paidBills = (customer.bills || []).filter((b) => b.paymentStatus === 'PAID');
+  const paidBills = (customer.bills || []).filter((b) => !b.voidedAt && b.paymentStatus === 'PAID');
   const totalSpendPaise = paidBills.reduce((sum, b) => sum + b.grandTotal, 0);
-  const visitCount = customer.bills ? customer.bills.length : (customer._count?.bills || 0);
+  const visitCount = customer.bills ? customer.bills.filter((b) => !b.voidedAt).length : (customer._count?.bills || 0);
 
   return {
     ...customer,

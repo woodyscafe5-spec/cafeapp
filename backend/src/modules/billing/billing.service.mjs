@@ -628,7 +628,10 @@ export const billingService = {
             calculatedDiscount = Number(rule.discountValue);
           }
 
-          if (loyaltySettings.maxRedemptionPercentOfBill !== null) {
+          if (
+            rule.discountType === "PERCENTAGE" &&
+            loyaltySettings.maxRedemptionPercentOfBill !== null
+          ) {
             const maxCap = Math.round(
               (preLoyaltyBase * loyaltySettings.maxRedemptionPercentOfBill) /
                 100,
@@ -1074,9 +1077,18 @@ export const billingService = {
       throw new NotFoundError("Bill not found", "BILL_NOT_FOUND");
     }
 
-    await prisma.bill.update({
-      where: { id: billId },
-      data: { customerId },
+    await prisma.$transaction(async (tx) => {
+      await tx.bill.update({
+        where: { id: billId },
+        data: { customerId },
+      });
+
+      if (customerId && existingBill.paymentStatus === "PAID") {
+        await loyaltyTransactionService.creditLoyaltyPointsIfEarned(
+          { ...existingBill, customerId },
+          tx,
+        );
+      }
     });
 
     return this.getBillById(billId);

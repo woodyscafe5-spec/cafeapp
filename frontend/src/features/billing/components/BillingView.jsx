@@ -124,6 +124,16 @@ export function BillingView({ tableId, initialBill = null, onBack, onBillSettled
   }, [tableId, initialBill?.id]);
 
   useEffect(() => {
+    Promise.all([
+      apiClient('/loyalty-settings').catch(() => null),
+      apiClient('/loyalty-redemption-rules').catch(() => [])
+    ]).then(([settRes, rulesRes]) => {
+      if (settRes) setLoyaltySettings(settRes);
+      if (Array.isArray(rulesRes)) setRedemptionRules(rulesRes);
+    });
+  }, []);
+
+  useEffect(() => {
     const custId = bill?.customer?.id || bill?.customerId;
     if (!custId) {
       setCustomerLoyalty(null);
@@ -131,15 +141,11 @@ export function BillingView({ tableId, initialBill = null, onBack, onBillSettled
       return;
     }
 
-    Promise.all([
-      apiClient('/loyalty-settings').catch(() => null),
-      apiClient(`/customers/${custId}/loyalty`).catch(() => null),
-      apiClient('/loyalty-redemption-rules').catch(() => null)
-    ]).then(([settRes, loyRes, rulesRes]) => {
-      if (settRes?.data) setLoyaltySettings(settRes.data);
-      if (loyRes?.data) setCustomerLoyalty(loyRes.data);
-      if (rulesRes?.data) setRedemptionRules(rulesRes.data);
-    });
+    apiClient(`/customers/${custId}/loyalty`)
+      .then((loyRes) => {
+        if (loyRes) setCustomerLoyalty(loyRes);
+      })
+      .catch(() => null);
   }, [bill?.customer?.id, bill?.customerId]);
 
   // Normalize display orders list across all open orders for this table/parcel
@@ -183,9 +189,50 @@ export function BillingView({ tableId, initialBill = null, onBack, onBillSettled
         if (s.maxChargeCap && s.maxChargeCap > 0) charge = Math.min(charge, s.maxChargeCap);
         return sum + charge;
       }, 0);
-  const grandTotalPaise = bill?.grandTotal ?? Math.max(0, foodTotalPaise + gamingTotalPaise - (bill?.discountAmount || 0) + (bill?.cgstAmount || 0) + (bill?.sgstAmount || 0));
+  const isSavedBill = Boolean(bill?.id && bill?.invoiceNumber);
+  const grossSubtotalPaise = foodTotalPaise + gamingTotalPaise;
+  const preLoyaltyBasePaise = Math.max(0, grossSubtotalPaise - (bill?.discountAmount || 0));
+
+  const selectedLoyaltyRule = !isSavedBill
+    ? redemptionRules.find((r) => r.id === selectedLoyaltyRuleId && r.isActive) || null
+    : null;
+
+  let previewLoyaltyDiscountPaise = 0;
+  if (selectedLoyaltyRule && loyaltySettings?.isEnabled && (bill?.customer || bill?.customerId)) {
+    let calc = selectedLoyaltyRule.discountType === 'PERCENTAGE'
+      ? Math.round((preLoyaltyBasePaise * Number(selectedLoyaltyRule.discountValue)) / 100)
+      : Number(selectedLoyaltyRule.discountValue);
+    if (
+      selectedLoyaltyRule.discountType === 'PERCENTAGE' &&
+      loyaltySettings.maxRedemptionPercentOfBill !== null &&
+      loyaltySettings.maxRedemptionPercentOfBill !== undefined
+    ) {
+      const maxCap = Math.round((preLoyaltyBasePaise * Number(loyaltySettings.maxRedemptionPercentOfBill)) / 100);
+      calc = Math.min(calc, maxCap);
+    }
+    previewLoyaltyDiscountPaise = Math.min(calc, preLoyaltyBasePaise);
+  }
+
+  const activeLoyaltyDiscountPaise = isSavedBill
+    ? (bill?.loyaltyDiscountAmount || 0)
+    : previewLoyaltyDiscountPaise;
+
+  const baseGrandTotalPaise = bill?.grandTotal ?? Math.max(0, preLoyaltyBasePaise + (bill?.cgstAmount || 0) + (bill?.sgstAmount || 0));
+  const grandTotalPaise = isSavedBill
+    ? baseGrandTotalPaise
+    : Math.max(0, baseGrandTotalPaise - previewLoyaltyDiscountPaise);
+
+  const earningBasePaise = Math.max(0, preLoyaltyBasePaise - activeLoyaltyDiscountPaise);
+  const estimatedPointsToEarn =
+    loyaltySettings?.isEnabled && (bill?.customer || bill?.customerId) && earningBasePaise > 0
+      ? Math.floor((earningBasePaise / 100) / (loyaltySettings.spendUnitInRupees || 10)) *
+        (loyaltySettings.pointsEarnedPerUnit || 1)
+      : 0;
+
   const totalPaidPaise = bill?.totalPaid ?? (bill?.payments || []).reduce((sum, p) => sum + (p.amount || 0), 0);
-  const remainingPaise = bill?.remainingBalance ?? Math.max(0, grandTotalPaise - totalPaidPaise);
+  const remainingPaise = isSavedBill
+    ? (bill?.remainingBalance ?? Math.max(0, grandTotalPaise - totalPaidPaise))
+    : Math.max(0, grandTotalPaise - totalPaidPaise);
 
   const grandTotalRs = (grandTotalPaise / 100).toFixed(2);
   const foodTotalRs = (foodTotalPaise / 100).toFixed(2);
@@ -385,13 +432,17 @@ export function BillingView({ tableId, initialBill = null, onBack, onBillSettled
 
     setBill((prev) => (prev ? { ...prev, customer: custObj || (custId ? prev.customer : null), customerId: custId } : prev));
 
-    if (bill?.id) {
+    if (isSavedBill) {
       try {
         const res = await apiClient(`/bills/${bill.id}/customer`, {
           method: 'PATCH',
           body: { customerId: custId }
         });
-        if (res?.data) setBill(res.data);
+        if (res) setBill(res);
+        if (custId) {
+          const loyRes = await apiClient(`/customers/${custId}/loyalty`).catch(() => null);
+          if (loyRes) setCustomerLoyalty(loyRes);
+        }
       } catch (err) {
         setError(err.message);
       }
@@ -587,53 +638,114 @@ export function BillingView({ tableId, initialBill = null, onBack, onBillSettled
             />
           </div>
 
-          {/* Phase 25 Loyalty Points Redemption Widget */}
+          {/* Phase 25 Loyalty Points & Redemption Widget */}
           {loyaltySettings?.isEnabled && (bill?.customer || bill?.customerId) && (
-            <div style={{ backgroundColor: 'var(--color-surface)', borderRadius: 'var(--radius-lg)', padding: 'var(--space-3)', border: '1px solid #fbbf2440', boxShadow: 'var(--shadow-card)' }}>
-              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 800, color: '#fbbf24', marginBottom: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ backgroundColor: 'var(--color-surface)', borderRadius: 'var(--radius-lg)', padding: 'var(--space-3)', border: '1px solid var(--color-warning)', boxShadow: 'var(--shadow-card)', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 800, color: 'var(--color-warning)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <Award size={14} /> Loyalty Points
+                  <Award size={15} /> Loyalty Points
                 </span>
-                <span style={{ backgroundColor: '#fbbf2420', color: '#fbbf24', padding: '2px 8px', borderRadius: '12px', fontSize: '11px' }}>
-                  Balance: <strong>{customerLoyalty?.balance ?? 0} pts</strong>
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ backgroundColor: 'rgba(201, 139, 31, 0.14)', color: 'var(--color-warning)', padding: '3px 8px', borderRadius: '12px', fontSize: '12px', fontWeight: 700 }}>
+                    Balance: <strong>{customerLoyalty?.balance ?? 0} pts</strong>
+                  </span>
+                  {!isSavedBill && estimatedPointsToEarn > 0 && (
+                    <span style={{ backgroundColor: 'rgba(46, 125, 79, 0.12)', color: 'var(--color-success)', padding: '3px 8px', borderRadius: '12px', fontSize: '11px', fontWeight: 700 }}>
+                      +{estimatedPointsToEarn} pts on bill
+                    </span>
+                  )}
+                </div>
               </div>
 
-              {redemptionRules.filter((r) => r.isActive && r.pointsRequired <= (customerLoyalty?.balance || 0)).length === 0 ? (
-                <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontStyle: 'italic' }}>
-                  {(customerLoyalty?.balance || 0) > 0 ? 'No qualifying redemption tiers for current balance.' : 'Customer has 0 points available to redeem.'}
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <label style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>Redeem Points Tier:</label>
-                  <select
-                    value={selectedLoyaltyRuleId || ''}
-                    onChange={(e) => setSelectedLoyaltyRuleId(e.target.value || null)}
-                    style={{
-                      width: '100%',
-                      padding: '6px 8px',
-                      borderRadius: 'var(--radius-md)',
-                      backgroundColor: 'var(--color-bg)',
-                      color: 'var(--color-text-primary)',
-                      border: '1px solid var(--color-border)',
-                      fontSize: '12px',
-                      fontWeight: 600
-                    }}
-                  >
-                    <option value="">No Loyalty Discount</option>
-                    {redemptionRules
-                      .filter((r) => r.isActive && r.pointsRequired <= (customerLoyalty?.balance || 0))
-                      .map((r) => {
-                        const discountLabel = r.discountType === 'FLAT' ? `₹${(r.discountValue / 100).toFixed(0)} Off` : `${r.discountValue}% Off`;
+              {isSavedBill ? (
+                bill?.loyaltyPointsRedeemed > 0 ? (
+                  <div style={{ padding: '8px 10px', borderRadius: 'var(--radius-md)', backgroundColor: 'rgba(46, 125, 79, 0.1)', border: '1px solid var(--color-success)', fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--color-success)', display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Redeemed {bill.loyaltyPointsRedeemed} pts</span>
+                    <span>-₹{((bill.loyaltyDiscountAmount || 0) / 100).toFixed(2)}</span>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                    {bill?.paymentStatus === 'PAID'
+                      ? 'Points credited for this paid bill.'
+                      : 'Points will be credited once bill is paid in full.'}
+                  </div>
+                )
+              ) : (() => {
+                const balance = customerLoyalty?.balance || 0;
+                const activeRules = redemptionRules.filter((r) => r.isActive);
+                const qualifyingRules = activeRules.filter((r) => r.pointsRequired <= balance);
+
+                if (activeRules.length === 0) {
+                  return (
+                    <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontStyle: 'italic' }}>
+                      No redemption tiers configured in Settings → Loyalty.
+                    </div>
+                  );
+                }
+
+                if (qualifyingRules.length === 0) {
+                  const nextTier = [...activeRules].sort((a, b) => a.pointsRequired - b.pointsRequired)[0];
+                  const nextLabel = nextTier.discountType === 'FLAT'
+                    ? `₹${(nextTier.discountValue / 100).toFixed(0)} Off`
+                    : `${nextTier.discountValue}% Off`;
+                  return (
+                    <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                      {balance > 0
+                        ? `Need ${nextTier.pointsRequired - balance} more pts to unlock ${nextLabel} (${nextTier.pointsRequired} pts).`
+                        : `Earn ${nextTier.pointsRequired} pts to unlock ${nextLabel}.`}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
+                      Tap to use points for a discount:
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {qualifyingRules.map((r) => {
+                        const isSelected = selectedLoyaltyRuleId === r.id;
+                        const discountLabel = r.discountType === 'FLAT'
+                          ? `₹${(r.discountValue / 100).toFixed(0)} Off`
+                          : `${r.discountValue}% Off`;
                         return (
-                          <option key={r.id} value={r.id}>
-                            Use {r.pointsRequired} pts → {discountLabel}
-                          </option>
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => setSelectedLoyaltyRuleId(isSelected ? null : r.id)}
+                            style={{
+                              minHeight: '44px',
+                              padding: '8px 12px',
+                              borderRadius: 'var(--radius-md)',
+                              border: `2px solid ${isSelected ? 'var(--color-success)' : 'var(--color-border)'}`,
+                              backgroundColor: isSelected ? 'rgba(46, 125, 79, 0.12)' : 'var(--color-bg)',
+                              color: isSelected ? 'var(--color-success)' : 'var(--color-text-primary)',
+                              fontWeight: 700,
+                              fontSize: 'var(--text-xs)',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              textAlign: 'left'
+                            }}
+                          >
+                            <span>Use {r.pointsRequired} pts → {discountLabel}</span>
+                            <span style={{ fontSize: '11px', fontWeight: 800 }}>
+                              {isSelected ? '✓ Applied' : 'Apply'}
+                            </span>
+                          </button>
                         );
                       })}
-                  </select>
-                </div>
-              )}
+                    </div>
+                    {activeLoyaltyDiscountPaise > 0 && selectedLoyaltyRule && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', borderRadius: 'var(--radius-sm)', backgroundColor: 'rgba(46, 125, 79, 0.1)', fontSize: '12px', fontWeight: 700, color: 'var(--color-success)' }}>
+                        <span>Loyalty Discount (-{selectedLoyaltyRule.pointsRequired} pts)</span>
+                        <span>-₹{(activeLoyaltyDiscountPaise / 100).toFixed(2)}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -950,6 +1062,13 @@ export function BillingView({ tableId, initialBill = null, onBack, onBillSettled
               )}
 
               <div style={{ borderBottom: '1px dashed #111', margin: '6px 0' }} />
+
+              {activeLoyaltyDiscountPaise > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
+                  <span>LOYALTY DISCOUNT:</span>
+                  <span>-₹{(activeLoyaltyDiscountPaise / 100).toFixed(2)}</span>
+                </div>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '14px' }}>
                 <span>GRAND TOTAL:</span>
